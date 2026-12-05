@@ -78,9 +78,9 @@ migratePlan();render();
     const days = Array.from({length: 30}, (_, index) => {
       const date = add(s.profile.start, index);
       const tasks = preserve ? (old.get(date)?.tasks || []).filter(task => task.done) : [];
-      return {date, tasks};
+      return {date, tasks, buffer: Boolean(s.weeklyBuffer && index % 7 === 6)};
     });
-    const slots = days.filter(day => !preserve || day.date >= today()).map(day => ({
+    const slots = days.filter(day => !day.buffer && (!preserve || day.date >= today())).map(day => ({
       day, chapters: [], load: 0,
       minutes: Math.max(0, dailyMinutes - day.tasks.reduce((total, task) => total + task.min, 0))
     }));
@@ -114,14 +114,27 @@ migratePlan();render();
     save();
   };
   planPage = function () {
-    const html = originalPage();
+    let html = originalPage();
     if (!s.profile) return html;
     const active = s.scheduleStyle === "whole-chapter";
     const control = '<button class="button outline" type="button" data-chapter-mode>' +
       (active ? 'Switch to spaced sessions' : 'Finish chapters in one day') + '</button>';
-    return html.replace('<section class="week">', control + '<section class="week">');
+    const flex = active ? '<button type="button" class="button outline" data-flex-days>' + (s.weeklyBuffer ? 'Remove weekly free days' : 'Reserve weekly free days') + '</button>' : '';
+    if (active && s.weeklyBuffer) {
+      for (const day of s.plan.filter(d => d.buffer)) {
+        const heading = '<summary><b>' + label(day.date);
+        html = html.replace(heading, heading + ' <span class="pill">Free day</span>');
+      }
+    }
+    return html.replace('<section class="week">', control + flex + '<section class="week">');
   };
   document.addEventListener("click", event => {
+    if (event.target.closest("[data-flex-days]")) {
+      s.weeklyBuffer = !s.weeklyBuffer;
+      generate(true);
+      render();
+      return;
+    }
     if (!event.target.closest("[data-chapter-mode]")) return;
     s.scheduleStyle = s.scheduleStyle === "whole-chapter" ? "spaced" : "whole-chapter";
     generate(true);
