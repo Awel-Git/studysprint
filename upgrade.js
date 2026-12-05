@@ -65,3 +65,66 @@ function tick(){if(!running)return;timer=Math.max(0,Math.ceil((end-Date.now())/1
 function focus(){return heading("Distraction-free study","Focus room","25 minutes + 5 minute break, or 50 minutes + 10 minute break.")+'<div class="split"><div class="card center"><div class="chips" style="justify-content:center"><button data-action="timer:25:focus">25 + 5</button><button data-action="timer:50:focus">50 + 10</button></div><div class="eyebrow">'+(mode==="focus"?"FOCUS SESSION":"REST BREAK")+'</div><div id="clock" class="timer">25:00</div><div class="focus-actions">'+button(running?"Pause":"Start","toggle")+button("Reset","reset","outline")+'</div><p class="muted" style="margin-top:20px">A '+(focusLength===50?10:5)+' minute break begins automatically after your focus session. After your break, start the next study session when ready.</p></div><div class="stack"><div class="card"><h3>Focus history</h3><p class="muted">'+s.logs.length+' sessions · '+mins(s.logs.reduce((v,x)=>v+x.min,0))+' focus time</p>'+s.logs.slice(-5).reverse().map(x=>'<div class="task"><div>'+label(x.date)+'</div><b>'+x.min+' min</b></div>').join("")+'</div>'+calendar()+'</div></div>'}
 function migratePlan(){if(s.profile&&s.planVersion!==V2){generate(true);toast("Your schedule has been upgraded to include every chapter.")}}
 migratePlan();render();
+
+/* Optional planner mode: finish each remaining chapter on one date. */
+(() => {
+  const originalGenerate = generate;
+  const originalPage = planPage;
+  const weight = chapter => (1 + chapter.diff * 0.4) * Math.max(0.12, 1 - chapter.progress / 100);
+  generate = function (preserve = true) {
+    if (!s.profile || s.scheduleStyle !== "whole-chapter") return originalGenerate(preserve);
+    const dailyMinutes = Math.floor(s.profile.hours * 60);
+    const old = new Map(s.plan.map(day => [day.date, day]));
+    const days = Array.from({length: 30}, (_, index) => {
+      const date = add(s.profile.start, index);
+      const tasks = preserve ? (old.get(date)?.tasks || []).filter(task => task.done) : [];
+      return {date, tasks};
+    });
+    const slots = days.filter(day => !preserve || day.date >= today()).map(day => ({
+      day, chapters: [], load: 0,
+      minutes: Math.max(0, dailyMinutes - day.tasks.reduce((total, task) => total + task.min, 0))
+    }));
+    const chapters = s.chapters.filter(chapter => chapter.progress < 99.99)
+      .sort((a,b) => weight(b) - weight(a));
+    let missing = 0;
+    for (const chapter of chapters) {
+      const eligible = slots.filter(slot => (slot.chapters.length + 1) * 15 <= slot.minutes);
+      const best = eligible.sort((a,b) => a.load / a.minutes - b.load / b.minutes)[0];
+      if (!best) { missing++; continue; }
+      best.chapters.push(chapter);
+      best.load += weight(chapter);
+    }
+    for (const {day, chapters: group, load, minutes} of slots) {
+      if (!group.length) continue;
+      const extra = minutes - group.length * 15;
+      const shares = group.map(chapter => extra * weight(chapter) / load);
+      const lengths = shares.map(share => 15 + Math.floor(share));
+      const order = group.map((_, i) => i).sort((a,b) => (shares[b] % 1) - (shares[a] % 1));
+      const remainder = minutes - lengths.reduce((a,b) => a+b,0);
+      for (const i of order.slice(0,remainder)) lengths[i]++;
+      group.forEach((chapter, i) => day.tasks.push({
+        id:id(), cid:chapter.id, subject:chapter.subject, title:chapter.title,
+        type:"Finish chapter: learn, recall, practise and correct", min:lengths[i],
+        delta:100-chapter.progress, done:false
+      }));
+    }
+    s.plan = days;
+    s.unallocated = missing;
+    s.planVersion = V2;
+    save();
+  };
+  planPage = function () {
+    const html = originalPage();
+    if (!s.profile) return html;
+    const active = s.scheduleStyle === "whole-chapter";
+    const control = '<button class="button outline" type="button" data-chapter-mode>' +
+      (active ? 'Switch to spaced sessions' : 'Finish chapters in one day') + '</button>';
+    return html.replace('<section class="week">', control + '<section class="week">');
+  };
+  document.addEventListener("click", event => {
+    if (!event.target.closest("[data-chapter-mode]")) return;
+    s.scheduleStyle = s.scheduleStyle === "whole-chapter" ? "spaced" : "whole-chapter";
+    generate(true);
+    render();
+  });
+})();
