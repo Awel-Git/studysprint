@@ -8,12 +8,12 @@ async function initialize(){
   loading=(async()=>{
     status("loading","Loading the AI runtime…");
     const {pipeline,env}=await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1");
-    env.allowLocalModels=false;env.useBrowserCache=true;
+    env.allowLocalModels=false;env.useBrowserCache=true; if(env.backends?.onnx?.wasm){env.backends.onnx.wasm.numThreads=1;env.backends.onnx.wasm.proxy=false;}
     const gpu=typeof navigator!=="undefined"&&navigator.gpu;
     const progress=p=>{if(p.status==="progress"){const pct=Math.round(p.progress||0);status("loading","Downloading model weights: "+pct+"% of "+(p.file||"current file")+". Keep this tab open.");}else if(p.status==="initiate")status("loading","Preparing "+p.file+"…");};
     const model="onnx-community/Qwen3-0.6B-ONNX";
-    if(gpu){try{pipe=await pipeline("text-generation",model,{device:"webgpu",dtype:"q4",progress_callback:progress});}catch{}}
-    if(!pipe){status("loading","Loading CPU-compatible model (may take a while)…");pipe=await pipeline("text-generation",model,{device:"wasm",dtype:"q4",progress_callback:progress});}
+    if(gpu){try{const adapter=await gpu.requestAdapter();if(adapter){const dtype=adapter.features.has("shader-f16")?"q4f16":"q4";pipe=await pipeline("text-generation",model,{device:"webgpu",dtype,progress_callback:progress});}}catch{pipe=null;}}
+    if(!pipe){status("loading","Loading CPU-compatible model (may take a while)…");pipe=await pipeline("text-generation","onnx-community/SmolLM2-360M-Instruct-ONNX",{device:"wasm",dtype:"q4",progress_callback:progress});}
     post("ready");return pipe;
   })();
   try{return await loading;}finally{loading=null;}
@@ -26,7 +26,7 @@ self.onmessage=async e=>{
     const system="You are StudySprint, a helpful, concise study coach for school students. Read the latest question carefully; respond directly. Explain a concept if asked, or give realistic study advice with breaks and rest. Use the provided real plan facts, do not invent tasks, dates, scores, syllabus scope or completion. Never claim a plan was changed: you cannot change it. If asked to change the plan, explain the exact quick command to make the change: for example ‘set daily study time to 3 hours’, ‘Electricity is hard’, or ‘rebalance my plan’. If unsure, ask one specific clarifying question or clearly say you are uncertain. Use simple plain text. Never output hidden reasoning; provide the final answer only. Keep response under 180 words.";
     const recent=(history||[]).slice(-6).map(({role,content})=>role.toUpperCase()+": "+String(content).slice(0,800)).join("\n");
     const messages=[{role:"system",content:system},{role:"user",content:"My saved study context:\n"+JSON.stringify(facts)+"\nRecent conversation:\n"+recent+"\nLATEST QUESTION: "+question+"\nThink carefully, then answer the latest question."}];
-    const result=await model(messages,{max_new_tokens:384,do_sample:false,return_full_text:false});
+    const result=await model(messages,{max_new_tokens:256,do_sample:false,return_full_text:false});
     let answer=result?.[0]?.generated_text;
     if(Array.isArray(answer))answer=answer[answer.length-1]?.content;
     answer=String(answer||"");
@@ -40,3 +40,4 @@ self.onmessage=async e=>{
     post("answer",{id,answer:final});
   }catch(err){post("error",{id,detail:"Local AI could not complete the request. Check your connection for the first download, available memory, or try another browser."});}
 };
+

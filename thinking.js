@@ -8,11 +8,11 @@
   const statusText=()=>({off:"Thinking AI is off",idle:"Thinking AI ready to load",loading:"Preparing thinking AI…",ready:"Thinking AI ready",thinking:"Thinking about your message…",error:"Thinking AI unavailable"})[phase]||"Thinking AI";
   const validState=owner=>owner===s;
   const cleanAnswer=t=>String(t||"").replace(/<think>[\s\S]*?<\/think>/gi,"").replace(/^[\s\S]*?<\/think>/i,"").replace(/<think>[\s\S]*$/i,"").trim().slice(0,8000);
-  const panel=()=>'<div class="thinking-panel"><div class="row"><div><b>'+E(statusText())+'</b><div id="thinkingDetail" class="muted">'+E(detail||(enabled?"The AI uses your current study context; responses may be imperfect.":"Enable a local reasoning model. First use may download roughly 0.7–1 GB; later use is cached."))+'</div></div><button type="button" class="button '+(enabled?"outline":"")+'" data-thinking="'+(enabled?"off":"on")+'">'+(enabled?"Turn off":"Enable thinking AI")+'</button></div>'+(phase==="error"?'<button type="button" class="button outline" data-thinking="retry">Retry AI</button>':'')+'</div>';
+  const panel=()=>'<div class="thinking-panel"><div class="row"><div><b>'+E(statusText())+'</b><div id="thinkingDetail" class="muted">'+E(detail||(enabled?"The AI uses your current study context; responses may be imperfect.":"Enable a local reasoning model. First use downloads a model (roughly 0.3–1 GB); later use is cached. Slower devices use a smaller model."))+'</div></div><button type="button" class="button '+(enabled?"outline":"")+'" data-thinking="'+(enabled?"off":"on")+'">'+(enabled?"Turn off":"Enable thinking AI")+'</button></div>'+(phase==="error"?'<button type="button" class="button outline" data-thinking="retry">Retry AI</button>':'')+'</div>';
   coach=function(){
     let html=oldCoach();
     html=html.replace('<div class="chat" id="chat">',panel()+'<div class="chat" id="chat" aria-live="polite">');
-    html=html.replace(/<div class="note">This coach uses adaptive scheduling rules[^<]*<\/div>/,'<div class="note">Thinking AI answers study questions locally. Verified planner commands use your real saved schedule. No chat text is sent to a model provider. The model may make mistakes, so verify important answers with your textbook.</div>');
+    html=html.replace(/<div class="note">This coach uses adaptive scheduling rules[^<]*<\/div>/,'<div class="note">Thinking AI answers study questions locally. Verified planner commands use your real saved schedule. Reasoning runs locally; a basic concept lookup may search Wikipedia using only the concept name. The model may make mistakes, so verify important answers with your textbook.</div>');
     if(request){html=html.replace('<button class="button">Send</button>','<button class="button" disabled>Thinking…</button>');html=html.replace('<input id="reply"','<input disabled id="reply"');html=html.replace(/<button data-reply=/g,'<button disabled data-reply=');html=html.replace('</div><div class="chips">','<div class="bubble bot thinking-bubble" role="status">Thinking… '+E(detail)+'</div></div><div class="chips">');}
     return html;
   };
@@ -83,7 +83,7 @@
   }
   function quickAnswer(t){
     const l=t.toLowerCase();
-    if(s.profile&&/\b(?:progress|streak|completed tasks)\b/.test(l)&&!/%/.test(t))return conversationStatus();
+    if(s.profile&&/\b(?:my|i|ive|i.ve)\b/.test(l)&&/\b(?:progress|streak|completed tasks)\b/.test(l)&&!/%/.test(t))return conversationStatus();
     if(s.profile&&/\b(?:today|tomorrow)\b/.test(l)&&/\b(?:study|task|plan|schedule)\b/.test(l)){
       const dt=/tomorrow/.test(l)?add(today(),1):today();const subs=saidSubjects(t);const r=(day(dt)?.tasks||[]).filter(x=>!x.done&&(!subs.length||subs.includes(x.subject)));
       return r.length?"Your remaining tasks for "+label(dt)+":\n"+r.map(x=>"• "+x.title+" — "+mins(x.min)).join("\n")+"\nTotal: "+mins(r.reduce((n,x)=>n+x.min,0))+".":"No remaining matching tasks on "+label(dt)+".";
@@ -93,6 +93,18 @@
     if(/\b(?:pomodoro|focus timer|break duration|focus session)\b/.test(l))return "The focus room automatically starts a 5-minute break after 25 minutes, or a 10-minute break after 50 minutes.";
     return null;
   }
+  async function definitionAnswer(t){
+    const m=t.trim().match(/^(?:(?:test question:\s*)?what (?:is|are)|define|explain)\s+([\p{L}\p{N}][\p{L}\p{N} -]{1,55})(?:\?|\.|$)/iu);
+    if(!m)return null;
+    const term=m[1].trim();if(/\b(my|me|you|your|password|account|today|tomorrow|plan|schedule|syllabus|name)\b/i.test(term))return null;
+    try{
+      const url="https://en.wikipedia.org/w/api.php?origin=*&action=query&generator=search&gsrnamespace=0&gsrlimit=1&gsrsearch="+encodeURIComponent(term)+"&prop=extracts|info&exintro=1&explaintext=1&exsentences=3&inprop=url&format=json";
+      const response=await fetch(url,{signal:AbortSignal.timeout(6500)});if(!response.ok)return null;
+      const data=await response.json();const entry=Object.values(data.query?.pages||{})[0];
+      if(!entry?.extract||!entry.title.toLowerCase().includes(term.toLowerCase().split(" ")[0]))return null;
+      return entry.extract.slice(0,1100)+"\n\nSource: Wikipedia — "+entry.title+". "+entry.fullurl+"\nCheck your textbook for exam-specific wording.";
+    }catch{return null;}
+  }
   reply=async raw=>{
     const t=String(raw||"").trim();if(!t||request)return;
     if(direct(t))return oldReply(t);
@@ -100,7 +112,7 @@
     s.chat.push({who:"me",text:t});save();lastQuestion=t;
     const quick=quickAnswer(t);
     if(quick){finish(quick);return;}
-    if(!enabled){finish("Enable thinking AI above to answer this question using your study context. "+(!s.profile?"Your setup is still at this question: "+questions[s.step]:"Your study progress is unchanged."));return;}
+    if(!enabled){const factual=await definitionAnswer(t);if(!validState(owner))return;finish(factual||"Enable thinking AI above to answer this question using your study context. "+(!s.profile?"Your setup is still at this question: "+questions[s.step]:"Your study progress is unchanged."));return;}
     draw();
     try{
       const answer=cleanAnswer(await askModel(t));
@@ -109,7 +121,7 @@
       finish(answer);
     }catch(e){
       if(!validState(owner))return;
-      if(phase!=="off"){phase="error";detail=e?.message||"AI could not answer. Retry.";finish("Thinking AI couldn't finish this response. "+detail+" Your plan has not been changed. Use Retry AI to try again.");}
+      if(phase!=="off"){phase="error";detail=e?.message||"AI could not answer. Retry.";const factual=await definitionAnswer(t);if(!validState(owner))return;finish(factual||"Thinking AI couldn't finish this response. "+detail+" Your plan has not been changed. Use Retry AI to try again.");}
       else finish("Thinking interrupted. Your study plan is unchanged.");
     }
   };
@@ -123,5 +135,6 @@
   render=function(){if(stateRef!==s){stateRef=s;lastQuestion="";if(request){cancel();phase=enabled?"idle":"off";detail="";}}oldRender();};
   draw();
 })();
+
 
 
